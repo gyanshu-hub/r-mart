@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#15803d" />
+  <meta name="description" content="R MART Smart Kirana Billing & Inventory Management System — Offline-first PWA POS" />
+  <title>R MART — Smart Kirana POS</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="Main Navigation">
+      <div class="brand-box">
+        <div class="brand-title">R MART</div>
+        <div class="brand-sub">Rakesh Kirana Store, Dumari Bazar</div>
+        <div class="brand-sub">Mob: 9546723997</div>
+      </div>
+      <ul id="navList" class="nav-list"></ul>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menuToggleBtn" class="menu-toggle" type="button" aria-label="Open menu">☰</button>
+          <h1 id="pageTitle" class="page-title">Dashboard</h1>
+        </div>
+        <div class="topbar-right">
+          <span id="istDateBadge" class="ist-date-badge"></span>
+          <span id="networkStatusPill" class="status-pill">Online</span>
+        </div>
+      </header>
+
+      <main id="viewContainer" class="view-container"></main>
+    </div>
+
+    <nav id="bottomNav" class="bottom-nav" aria-label="Quick Navigation"></nav>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Modal: Weight Entry (Loose Products) -->
+  <dialog id="weightModal" class="modal">
+    <div class="modal-header">
+      <h2 id="weightModalTitle" class="modal-title">Enter Weight</h2>
+      <button id="weightModalClose" class="btn btn-secondary btn-sm" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <p id="weightPromptSubtitle" class="help-text" style="margin-top:0;"></p>
+      <p style="font-weight:700; margin-bottom:8px;">How much quantity was given?</p>
+      <div id="weightPresetChips" class="quick-chips" style="margin-bottom:14px;"></div>
+      <div class="form-grid">
+        <div class="form-field">
+          <label for="customWeightValue">Custom Weight</label>
+          <input id="customWeightValue" class="input" type="number" step="any" min="0.001" placeholder="e.g. 250" />
+        </div>
+        <div class="form-field">
+          <label for="customWeightUnit">Unit</label>
+          <select id="customWeightUnit" class="input">
+            <option value="g">Grams (g)</option>
+            <option value="kg">Kilograms (KG)</option>
+          </select>
+        </div>
+      </div>
+      <div id="weightCalcPreview" class="alert alert-success" style="margin-top:14px; font-weight:700;"></div>
+    </div>
+    <div class="modal-footer">
+      <button id="weightCancelBtn" class="btn btn-secondary" type="button">Cancel</button>
+      <button id="weightAddBtn" class="btn btn-primary" type="button">Add to Bill</button>
+    </div>
+  </dialog>
+
+  <!-- Modal: Camera Barcode Scanner -->
+  <dialog id="scannerModal" class="modal">
+    <div class="modal-header">
+      <h2 class="modal-title">Scan Barcode (Rear Camera)</h2>
+      <button id="scannerCloseBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="scannerStatusAlert" class="alert alert-info">Initializing camera...</div>
+      <div class="scanner-video-wrap">
+        <video id="scannerVideo" muted playsinline></video>
+        <div class="scanner-reticle"></div>
+      </div>
+      <p class="help-text" style="margin-top:10px;">
+        <strong>Camera Tip:</strong> Hold barcode 10–20 cm from rear camera in good light.
+        If camera permission was blocked, tap the lock/info icon in Chrome's address bar → Permissions → Camera → Allow.
+      </p>
+    </div>
+    <div class="modal-footer">
+      <button id="scannerDoneBtn" class="btn btn-secondary" type="button">Close Scanner</button>
+    </div>
+  </dialog>
+
+  <!-- Modal: Payment (Cash Calculator & Dynamic UPI QR) -->
+  <dialog id="paymentModal" class="modal">
+    <div class="modal-header">
+      <h2 id="paymentModalTitle" class="modal-title">Complete Payment</h2>
+      <button id="paymentCloseBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+    </div>
+    <div id="paymentModalBody" class="modal-body"></div>
+    <div id="paymentModalFooter" class="modal-footer"></div>
+  </dialog>
+
+  <!-- Modal: Bill Receipt / Post-Completion / History Detail -->
+  <dialog id="billDetailModal" class="modal">
+    <div class="modal-header">
+      <h2 id="billDetailTitle" class="modal-title">Bill Receipt</h2>
+      <button id="billDetailCloseBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+    </div>
+    <div id="billDetailBody" class="modal-body"></div>
+    <div id="billDetailFooter" class="modal-footer"></div>
+  </dialog>
+
+  <!-- Modal: Generic Confirmation / Prompt -->
+  <dialog id="confirmModal" class="modal">
+    <div class="modal-header">
+      <h2 id="confirmTitle" class="modal-title">Confirm Action</h2>
+      <button id="confirmCloseBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+    </div>
+    <div id="confirmBody" class="modal-body"></div>
+    <div id="confirmFooter" class="modal-footer"></div>
+  </dialog>
+
+  <!-- Locally Bundled Open-Source Libraries (100% Offline) -->
+  <script src="./lib/JsBarcode.all.min.js"></script>
+  <script src="./lib/qrcode.min.js"></script>
+  <script src="./lib/jsQR.min.js"></script>
+  <script src="./lib/zxing.min.js"></script>
+  <script src="./lib/jspdf.umd.min.js"></script>
+
+  <!-- App Entry Point -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

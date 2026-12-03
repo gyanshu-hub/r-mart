@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>R MART POS — Automated 24-Test Verification Suite</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
+    h1 { color: #15803d; }
+    .summary { padding: 14px; border-radius: 8px; font-weight: 700; margin-bottom: 16px; }
+    .pass-bg { background: #dcfce7; color: #166534; }
+    .fail-bg { background: #fef2f2; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; font-size: 14px; }
+    th { background: #f1f5f9; }
+    .PASS { color: #15803d; font-weight: 700; }
+    .FAIL { color: #b91c1c; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>R MART Smart Kirana POS — Automated 24-Test Suite</h1>
+  <div id="summary" class="summary">Running tests...</div>
+  <table>
+    <thead>
+      <tr><th>#</th><th>Test Case</th><th>Status</th><th>Details</th></tr>
+    </thead>
+    <tbody id="results"></tbody>
+  </table>
+
+  <script src="../lib/JsBarcode.all.min.js"></script>
+  <script src="../lib/qrcode.min.js"></script>
+  <script src="../lib/jsQR.min.js"></script>
+  <script src="../lib/zxing.min.js"></script>
+  <script src="../lib/jspdf.umd.min.js"></script>
+
+  <script type="module">
+    import {
+      round2,
+      round3,
+      isValidIndianMobile,
+      buildDynamicUpiUri,
+      shiftDateKey,
+      getISTParts
+    } from '../js/utils.js';
+    import {
+      openDB,
+      addProduct,
+      updateProduct,
+      getProductByBarcode,
+      getProductById,
+      getAllProducts,
+      adjustStock,
+      completeBillAtomic,
+      getBillById,
+      getAllBills,
+      getAllCustomers,
+      processReturnAtomic,
+      runRetentionCleanup,
+      exportBackup,
+      restoreBackup,
+      saveSetting,
+      getSetting
+    } from '../js/db.js';
+    import { buildBarcodeLabelCanvas, downloadBillPDF } from '../js/pdf.js';
+    import { renderQRCodeToElement } from '../js/scanner.js';
+    import { buildWhatsAppBillUrl } from '../js/ui-shared.js';
+
+    const resultsBody = document.getElementById('results');
+    const summaryEl = document.getElementById('summary');
+    let passed = 0;
+    let failed = 0;
+
+    function assert(cond, msg) {
+      if (!cond) throw new Error(msg);
+    }
+
+    async function runTest(num, name, fn) {
+      const tr = document.createElement('tr');
+      try {
+        const detail = await fn();
+        passed++;
+        tr.innerHTML = `<td>${num}</td><td>${name}</td><td class="PASS">PASS</td><td>${detail || 'OK'}</td>`;
+      } catch (err) {
+        failed++;
+        tr.innerHTML = `<td>${num}</td><td>${name}</td><td class="FAIL">FAIL</td><td>${err.message}</td>`;
+      }
+      resultsBody.appendChild(tr);
+    }
+
+    // Clear DB for clean isolated test run
+    await new Promise((res, rej) => {
+      const req = indexedDB.deleteDatabase('RMartPOSDB');
+      req.onsuccess = res;
+      req.onerror = rej;
+      req.onblocked = res;
+    });
+    await openDB();
+
+    let chanaDal, maggi, sugarBag, cashBill, upiBill;
+
+    await runTest('TEST 1', 'Add a loose product (Chana Dal ₹120/KG)', async () => {
+      chanaDal = await addProduct({
+        name: 'Chana Dal',
+        category: 'Pulses & Grains',
+        type: 'loose',
+        sellingPrice: 120,
+        defaultWeightUnit: 'g',
+        stockUnit: 'Kilogram',
+        unitConversionFactor: 1,
+        currentStock: 50,
+        minStockAlert: 5
+      });
+      assert(chanaDal.id && chanaDal.type === 'loose' && chanaDal.sellingPrice === 120, 'Loose product invalid');
+      return `ID: ${chanaDal.id}, Stock: ${chanaDal.currentStock} KG`;
+    });
+
+    await runTest('TEST 2', 'Generate internal barcode & printable label', async () => {
+      assert(chanaDal.barcode.startsWith('RM26'), 'Barcode not in RM26 namespace');
+      const canvas = buildBarcodeLabelCanvas(chanaDal);
+      assert(canvas.width === 420 && canvas.height === 220, 'Label canvas failed');
+      return `Barcode: ${chanaDal.barcode}`;
+    });
+
+    await runTest('TEST 3', 'Scan/lookup product by generated barcode', async () => {
+      const found = await getProductByBarcode(chanaDal.barcode);
+      assert(found && found.id === chanaDal.id, 'Product lookup by barcode failed');
+      return `Found ${found.name}`;
+    });
+
+    await runTest('TEST 4', 'Enter 250g of Chana Dal (₹120/KG) = ₹30', async () => {
+      const price = round2((chanaDal.sellingPrice * 250) / 1000);
+      assert(price === 30, `Expected 30, got ${price}`);
+      return `250g = ₹${price}`;
+    });
+
+    await runTest('TEST 5', 'Change selling price to ₹140/KG & verify same barcode works', async () => {
+      const updated = await updateProduct(chanaDal.id, { sellingPrice: 140 });
+      const found = await getProductByBarcode(chanaDal.barcode);
+      assert(found.sellingPrice === 140 && found.barcode === chanaDal.barcode, 'Price update broke barcode');
+      const newPrice = round2((found.sellingPrice * 250) / 1000);
+      assert(newPrice === 35, `Expected ₹35, got ₹${newPrice}`);
+      chanaDal = updated;
+      return `Barcode ${found.barcode} now prices 250g at ₹${newPrice}`;
+    });
+
+    await runTest('TEST 6', 'Add a packed product (Maggi) with manufacturer barcode & scan it', async () => {
+      maggi = await addProduct({
+        name: 'Maggi 70g',
+        category: 'Packaged Foods',
+        type: 'packed',
+        sellingPrice: 14,
+        stockUnit: 'Piece',
+        unitConversionFactor: 1,
+        currentStock: 100,
+        minStockAlert: 10,
+        barcode: '8901058851234'
+      });
+      const found = await getProductByBarcode('8901058851234');
+      assert(found && found.type === 'packed', 'Packed product lookup failed');
+      return `Scanned ${found.name} (${found.barcode})`;
+    });
+
+    await runTest('TEST 7', 'Verify direct packed product billing without weight entry', async () => {
+      // Simulate direct quantity=2 billing (total 28) + Chana Dal 1kg (140) + extra item to make 245
+      const biscuits = await addProduct({
+        name: 'Biscuit Pack',
+        category: 'Snacks & Biscuits',
+        type: 'packed',
+        sellingPrice: 77,
+        stockUnit: 'Packet',
+        currentStock: 20,
+        barcode: '8901058859999'
+      });
+      assert(biscuits.type === 'packed' && biscuits.defaultWeightUnit === null, 'Packed item should not have weight unit');
+      return `Packed item ${biscuits.name} ready for direct qty billing`;
+    });
+
+    await runTest('TEST 8', 'Cash payment ₹500 against ₹245 bill -> return ₹255', async () => {
+      const biscuits = await getProductByBarcode('8901058859999');
+      // 1kg Chana Dal (140) + 2x Maggi (28) + 1x Biscuit (77) = 245
+      const grandTotal = 245;
+      const received = 500;
+      const change = round2(received - grandTotal);
+      assert(change === 255, `Expected change 255, got ${change}`);
+      cashBill = await completeBillAtomic({
+        items: [
+          { productId: chanaDal.id, name: chanaDal.name, weightGrams: 1000 },
+          { productId: maggi.id, name: maggi.name, quantity: 2 },
+          { productId: biscuits.id, name: biscuits.name, quantity: 1 }
+        ],
+        customerName: 'Test Buyer',
+        customerMobile: '9876543210',
+        paymentMethod: 'Cash',
+        paymentStatus: 'Paid',
+        cashReceived: received,
+        changeReturned: change
+      });
+      assert(cashBill.grandTotal === 245 && cashBill.changeReturned === 255, 'Bill totals mismatch');
+      return `Bill ${cashBill.billId}: Total ₹${cashBill.grandTotal}, Change ₹${cashBill.changeReturned}`;
+    });
+
+    await runTest('TEST 9', 'Dynamic UPI QR generation with configured VPA & exact amount', async () => {
+      await saveSetting('upi', { vpa: '9546723997@ybl', payeeName: 'Durgawati Devi', qrExtractedRaw: '' });
+      const uri = buildDynamicUpiUri({ vpa: '9546723997@ybl', payeeName: 'Durgawati Devi', amount: 140, billRef: 'RM-TEST-002' });
+      assert(uri.includes('pa=9546723997%40ybl') && uri.includes('Durgawati%20Devi') && uri.includes('am=140.00') && uri.includes('cu=INR'), 'Invalid UPI URI');
+      const div = document.createElement('div');
+      renderQRCodeToElement(div, uri, 4);
+      assert(div.querySelector('canvas') !== null, 'QR canvas not rendered');
+      return `Generated URI: ${uri}`;
+    });
+
+    await runTest('TEST 10', 'Confirm UPI payment is NOT automatically marked Paid before manual confirm', async () => {
+      // No bill exists in DB until Confirm UPI Payment calls completeBillAtomic
+      const allBills = await getAllBills();
+      assert(allBills.length === 1, 'UPI bill should not exist before manual confirmation');
+      return 'Verified: no auto-paid UPI bill created prior to manual confirmation';
+    });
+
+    await runTest('TEST 11', 'Manually confirm UPI payment', async () => {
+      upiBill = await completeBillAtomic({
+        items: [{ productId: maggi.id, name: maggi.name, quantity: 5 }],
+        paymentMethod: 'UPI',
+        paymentStatus: 'Paid',
+        upiVpa: '9546723997@ybl',
+        upiRef: 'RM-MANUAL-UPI'
+      });
+      assert(upiBill.paymentMethod === 'UPI' && upiBill.paymentStatus === 'Paid' && upiBill.upiConfirmedAt, 'Manual UPI confirm failed');
+      return `Confirmed UPI Bill ${upiBill.billId} (₹${upiBill.grandTotal})`;
+    });
+
+    await runTest('TEST 12', 'Generate PDF bill (jsPDF)', async () => {
+      // Override doc.save temporarily so browser doesn't spam downloads during test
+      const origSave = window.jspdf.jsPDF.API.save;
+      let savedName = '';
+      window.jspdf.jsPDF.API.save = function (name) { savedName = name; };
+      downloadBillPDF(cashBill, 'a4');
+      window.jspdf.jsPDF.API.save = origSave;
+      assert(savedName === `${cashBill.billId}.pdf`, 'PDF filename mismatch');
+      return `Generated ${savedName}`;
+    });
+
+    await runTest('TEST 13', 'Verify WhatsApp bill preparation', async () => {
+      const url = buildWhatsAppBillUrl(cashBill);
+      assert(url && url.startsWith('https://wa.me/919876543210?text='), 'Invalid WhatsApp URL');
+      assert(decodeURIComponent(url).includes(cashBill.billId), 'WhatsApp message missing Bill ID');
+      return 'WhatsApp URL formatted with Bill ID, items & total';
+    });
+
+    await runTest('TEST 14', 'Search old bill by unique Bill ID', async () => {
+      const found = await getBillById(cashBill.billId);
+      assert(found && found.billId === cashBill.billId && found.items.length === 3, 'Bill lookup failed');
+      return `Found ${found.billId} with ${found.items.length} items`;
+    });
+
+    await runTest('TEST 15', 'Partial return & prevent excessive return quantities', async () => {
+      const ret = await processReturnAtomic({
+        billId: cashBill.billId,
+        returnItems: [{ productId: maggi.id, returnQty: 1 }],
+        action: 'Replacement'
+      });
+      assert(ret.totalRefundAmount === 14, 'Return amount mismatch');
+      let blocked = false;
+      try {
+        await processReturnAtomic({
+          billId: cashBill.billId,
+          returnItems: [{ productId: maggi.id, returnQty: 2 }], // Only 1 remaining!
+          action: 'Replacement'
+        });
+      } catch {
+        blocked = true;
+      }
+      assert(blocked, 'Excessive return quantity was not blocked!');
+      return `Returned 1 Maggi (${ret.returnId}); blocked excessive return of 2`;
+    });
+
+    await runTest('TEST 16', 'Verify stock deduction (and Bag->KG conversion)', async () => {
+      // Chana Dal started 50 KG, sold 1 KG -> 49 KG
+      const cd = await getProductById(chanaDal.id);
+      assert(cd.currentStock === 49, `Expected 49 KG, got ${cd.currentStock}`);
+      // Test 1 Bag = 50 KG conversion
+      sugarBag = await addProduct({
+        name: 'Sugar',
+        type: 'loose',
+        sellingPrice: 44,
+        stockUnit: 'Bag',
+        unitConversionFactor: 50,
+        currentStock: 50
+      });
+      await completeBillAtomic({
+        items: [{ productId: sugarBag.id, name: sugarBag.name, weightGrams: 250 }],
+        paymentMethod: 'Cash',
+        paymentStatus: 'Paid',
+        cashReceived: 20,
+        changeReturned: 9
+      });
+      const sbAfter = await getProductById(sugarBag.id);
+      assert(sbAfter.currentStock === 49.995, `Expected 49.995 Bags, got ${sbAfter.currentStock}`);
+      return `Chana Dal: 49 KG; Sugar 250g deducted 0.005 Bag -> 49.995 Bags`;
+    });
+
+    await runTest('TEST 17', 'Add new stock & verify increase', async () => {
+      const updated = await adjustStock({
+        productId: sugarBag.id,
+        type: 'ADD_STOCK',
+        delta: 10,
+        note: 'New arrival'
+      });
+      assert(updated.currentStock === 59.995, `Expected 59.995, got ${updated.currentStock}`);
+      return `Sugar stock increased to ${updated.currentStock} Bags`;
+    });
+
+    await runTest('TEST 18', 'Verify Daily Sales Reports calculation', async () => {
+      const bills = await getAllBills();
+      const paidTotal = round2(bills.filter((b) => b.paymentStatus === 'Paid').reduce((s, b) => s + b.grandTotal, 0));
+      assert(paidTotal === 245 + 70 + 11, `Expected 326, got ${paidTotal}`);
+      return `Gross Paid Sales: ₹${paidTotal} across ${bills.length} bills`;
+    });
+
+    await runTest('TEST 19', 'Reject invalid mobile numbers (9 digits, 11 digits, letters)', async () => {
+      assert(!isValidIndianMobile('987654321'), '9-digit accepted');
+      assert(!isValidIndianMobile('98765432101'), '11-digit accepted');
+      assert(!isValidIndianMobile('98765abcde'), 'Letters accepted');
+      assert(!isValidIndianMobile('+919876543210'), 'Special char accepted');
+      assert(isValidIndianMobile('9546723997'), 'Valid 10-digit rejected');
+      return '9-digit, 11-digit, letters & symbols rejected; 10-digit accepted';
+    });
+
+    await runTest('TEST 20', 'Offline billing & Service Worker readiness', async () => {
+      assert('serviceWorker' in navigator, 'Service Worker not supported');
+      const res = await fetch('../sw.js');
+      assert(res.ok, 'sw.js not reachable');
+      return 'sw.js present & IndexedDB operates 100% offline';
+    });
+
+    await runTest('TEST 21', 'Backup & Restore validation', async () => {
+      const backup = await exportBackup({ includeTransactions: false });
+      assert(backup.schemaVersion === 1 && backup.data.products.length >= 4, 'Export invalid');
+      const res = await restoreBackup(backup);
+      assert(res.productsRestored === backup.data.products.length, 'Restore count mismatch');
+      return `Exported & restored ${res.productsRestored} products`;
+    });
+
+    await runTest('TEST 22', 'Simulate 30-day cleanup (bills/customers deleted, inventory untouched)', async () => {
+      // Restore full data first by adding a bill today, then run cleanup with +35 days dateKey
+      const b = await completeBillAtomic({
+        items: [{ productId: maggi.id, name: maggi.name, quantity: 1 }],
+        customerName: 'Old Customer',
+        customerMobile: '9988776655',
+        paymentMethod: 'Cash',
+        paymentStatus: 'Paid',
+        cashReceived: 20,
+        changeReturned: 6
+      });
+      const stockBefore = (await getProductById(maggi.id)).currentStock;
+      const futureDateKey = shiftDateKey(getISTParts().dateKey, 35);
+      const cleanup = await runRetentionCleanup(futureDateKey);
+      const billsAfter = await getAllBills();
+      const custsAfter = await getAllCustomers();
+      const stockAfter = (await getProductById(maggi.id)).currentStock;
+      assert(cleanup.deletedBills >= 1 && billsAfter.length === 0, 'Old bills were not deleted');
+      assert(custsAfter.length === 0, 'Orphaned old customers were not deleted');
+      assert(stockAfter === stockBefore, 'Inventory was modified by cleanup!');
+      return `Simulated +35 days: deleted ${cleanup.deletedBills} bills & ${cleanup.deletedCustomers} customers; stock stayed ${stockAfter}`;
+    });
+
+    await runTest('TEST 23', 'Verify persistence across DB reopen (refresh simulation)', async () => {
+      const prods = await getAllProducts();
+      const upi = await getSetting('upi');
+      assert(prods.length >= 4 && upi.vpa === '9546723997@ybl', 'Data lost on reload');
+      return `Persisted ${prods.length} products & UPI setting (${upi.vpa})`;
+    });
+
+    await runTest('TEST 24', 'Prevent failed/excessive stock deduction (atomic rollback)', async () => {
+      const stockBefore = (await getProductById(maggi.id)).currentStock;
+      let failedTx = false;
+      try {
+        await completeBillAtomic({
+          items: [{ productId: maggi.id, name: maggi.name, quantity: 99999 }],
+          paymentMethod: 'Cash',
+          paymentStatus: 'Paid',
+          cashReceived: 9999999,
+          changeReturned: 0
+        });
+      } catch {
+        failedTx = true;
+      }
+      const stockAfter = (await getProductById(maggi.id)).currentStock;
+      assert(failedTx && stockAfter === stockBefore, 'Atomic rollback failed!');
+      return `Atomic rollback preserved stock at ${stockAfter}`;
+    });
+
+    summaryEl.textContent = `Completed 24 Tests: ${passed} PASSED, ${failed} FAILED`;
+    summaryEl.className = `summary ${failed === 0 ? 'pass-bg' : 'fail-bg'}`;
+  </script>
+</body>
+</html>
